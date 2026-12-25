@@ -20,7 +20,7 @@
     <java.version>25</java.version>
     <zxing.version>3.5.3</zxing.version>
     <testcontainers.version>2.0.5</testcontainers.version>
-    <maven-failsafe.version>3.5.5</maven-failsafe.version>
+    <maven-failsafe.version>3.7.0</maven-failsafe.version>
     <skipITs>true</skipITs>
     <!-- Mockito inline mocking on Java 21+ must be attached explicitly; this avoids dynamic-agent warnings. -->
     <argLine></argLine>

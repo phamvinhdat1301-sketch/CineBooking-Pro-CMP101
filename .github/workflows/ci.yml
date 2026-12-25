@@ -1,0 +1,676 @@
+name: CineBooking CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cinebooking-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  JAVA_VERSION: "25"
+  NODE_VERSION: "24"
+  JWT_SECRET: "v28-ci-compose-secret-0123456789-ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+jobs:
+  backend-unit:
+    name: Backend unit tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Java
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+          cache: maven
+          cache-dependency-path: backend/pom.xml
+
+      - name: Run unit tests
+        run: mvn -B -ntp test
+
+      - name: Upload unit-test reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: backend-unit-reports
+          path: backend/target/surefire-reports/
+          if-no-files-found: warn
+          retention-days: 7
+
+  backend-integration:
+    name: Backend Testcontainers integration
+    runs-on: ubuntu-latest
+    needs: backend-unit
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Java
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+          cache: maven
+          cache-dependency-path: backend/pom.xml
+
+      - name: Docker diagnostics
+        run: |
+          docker version
+          docker info
+
+      - name: Run integration tests with PostgreSQL and Redis Testcontainers
+        run: mvn -B -ntp verify -Pci-integration
+
+      - name: Upload integration-test reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: backend-integration-reports
+          path: |
+            backend/target/failsafe-reports/
+            backend/target/surefire-reports/
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Upload backend JAR
+        if: success()
+        uses: actions/upload-artifact@v7
+        with:
+          name: cinebooking-backend-jar
+          path: backend/target/*.jar
+          if-no-files-found: error
+          retention-days: 7
+
+  frontend:
+    name: Frontend lint and build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Audit frontend dependencies (high/critical gate)
+        run: npm audit --audit-level=high
+
+      - name: Lint frontend (legacy baseline)
+        run: npm run lint
+
+      - name: Production build
+        env:
+          NEXT_PUBLIC_API_URL: /api
+        run: npm run build
+
+      - name: Package standalone frontend artifact
+        run: tar -czf cinebooking-frontend-standalone.tgz .next/standalone .next/static public
+
+      - name: Upload frontend artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: cinebooking-frontend-standalone
+          path: frontend/cinebooking-frontend-standalone.tgz
+          if-no-files-found: error
+          retention-days: 7
+
+  source-regression:
+    name: V26-V77 source regression
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Verify PWA source
+        run: bash tools/verify-v26-source.sh
+
+      - name: Verify JWT hardening
+        run: python3 tools/verify_v26_1_security.py
+
+      - name: Verify manifest runtime patch
+        run: python3 tools/verify_v26_2_manifest.py
+
+      - name: Verify service-worker diagnostic patch
+        run: python3 tools/verify_v26_3_sw_diagnostic.py
+
+      - name: Verify V27 database safety
+        run: python3 tools/verify_v27_data_safety.py
+
+      - name: Verify V27.1 runtime compatibility
+        run: python3 tools/verify_v27_1_runtime_compat.py
+
+      - name: Verify V27.2 restore probe
+        run: python3 tools/verify_v27_2_restore_probe.py
+
+      - name: Verify V28 CI structure
+        run: python3 tools/verify_v28_ci.py
+
+      - name: Verify V28.8 Testcontainers storage isolation
+        run: python3 tools/verify_v28_8_test_storage.py
+
+      - name: Verify V29 release-candidate readiness
+        run: python3 tools/verify_v29_release_candidate.py
+
+      - name: Verify V29.1 checkout compatibility
+        run: python3 tools/verify_v29_1_checkout_compat.py
+
+      - name: Verify V29.2 Playwright E2E structure
+        run: python3 tools/verify_v29_2_playwright_e2e.py
+
+      - name: Verify V29.3 demo catalog and September schedule
+        run: python3 tools/verify_v29_3_demo_schedule.py
+
+      - name: Verify V30 discovery and showtime calendar
+        run: python3 tools/verify_v30_discovery_showtimes.py
+
+      - name: Verify V30.1 frontend toolchain guard
+        run: python3 tools/verify_v30_1_frontend_toolchain.py
+
+      - name: Verify V30.2 Playwright pin policy
+        run: python3 tools/verify_v30_2_playwright_pin_policy.py
+
+      - name: Verify V31 ticket wallet and calendar
+        run: python3 tools/verify_v31_ticket_wallet.py
+
+      - name: Verify V31.1 ticket-wallet lint purity
+        run: python3 tools/verify_v31_1_lint_purity.py
+
+      - name: Verify V31.2 release-candidate determinism
+        run: python3 tools/verify_v31_2_rc_determinism.py
+
+      - name: Verify V32 sold-out waitlist and seat alerts
+        run: python3 tools/verify_v32_waitlist.py
+
+      - name: Verify V33 showtime planner and conflict guard
+        run: python3 tools/verify_v33_showtime_planner.py
+
+      - name: Verify V34 auditorium maintenance blackouts
+        run: python3 tools/verify_v34_auditorium_blackouts.py
+
+      - name: Verify V35 automated release lifecycle
+        run: python3 tools/verify_v35_release_lifecycle.py
+
+      - name: Verify V35 setup-node compatibility
+        run: python3 tools/verify_v35_setup_node_compat.py
+
+      - name: Verify V36 secure ticket transfer
+        run: python3 tools/verify_v36_ticket_transfer.py
+
+      - name: Verify V37 payment gateway hardening
+        run: python3 tools/verify_v37_payment_gateway.py
+
+      - name: Verify V38 refund and cancellation automation
+        run: python3 tools/verify_v38_refund_automation.py
+
+      - name: Verify V39 seat map and booking UX
+        run: python3 tools/verify_v39_seat_map_ux.py
+
+      - name: Verify V40 loyalty and membership 2.0
+        run: python3 tools/verify_v40_loyalty_membership.py
+
+      - name: Verify V41 notification and engagement automation
+        run: python3 tools/verify_v41_notification_engagement.py
+
+      - name: Verify V42 financial ledger and reconciliation
+        run: python3 tools/verify_v42_financial_ledger.py
+
+      - name: Verify V42.1 analytics export and release wiring
+        run: python3 tools/verify_v42_1_analytics_export.py
+
+      - name: Verify V43 staff operations 2.0
+        run: python3 tools/verify_v43_staff_operations.py
+
+      - name: Verify V43 detailed analytics Excel workbook
+        run: python3 tools/verify_v43_analytics_excel_detail.py
+
+      - name: Verify V43 detailed analytics CSV tables
+        run: python3 tools/verify_v43_analytics_csv_detail.py
+
+      - name: Verify V44 cinema maintenance and asset reliability
+        run: python3 tools/verify_v44_maintenance_reliability.py
+
+      - name: Verify V45 customer support and service recovery
+        run: python3 tools/verify_v45_customer_support.py
+
+      - name: Verify V45 47-table UTF-8 demo seed coverage
+        run: python3 tools/verify_seed_demo_47.py
+
+      - name: Verify V46 security and account protection 2.0
+        run: python3 tools/verify_v46_security_account_protection.py
+
+      - name: Verify V46 49-table realistic reference data
+        run: python3 tools/verify_seed_demo_49.py
+
+      - name: Verify V47 payment gateway and operations 2.0
+        run: python3 tools/verify_v47_payment_gateway_operations.py
+
+      - name: Verify V47 50-table realistic reference data
+        run: python3 tools/verify_seed_demo_50.py
+
+      - name: Verify V48 concession and inventory 2.0
+        run: python3 tools/verify_v48_concession_inventory_2.py
+
+      - name: Verify V48 52-table realistic reference data
+        run: python3 tools/verify_seed_demo_52.py
+
+      - name: Verify V49 smart showtime planning 2.0
+        run: python3 tools/verify_v49_smart_showtime_planning_2.py
+
+      - name: Verify V49 53-table realistic reference data
+        run: python3 tools/verify_seed_demo_53.py
+
+      - name: Verify V50 recommendation intelligence 2.0
+        run: python3 tools/verify_v50_recommendation_intelligence_2.py
+
+      - name: Verify V50 54-table realistic reference data
+        run: python3 tools/verify_seed_demo_54.py
+
+      - name: Verify V51 analytics and forecasting 3.0
+        run: python3 tools/verify_v51_analytics_forecasting_3.py
+
+      - name: Verify V51 UTF-8 and real-data policy
+        run: python3 tools/verify_v51_utf8_real_data.py
+
+      - name: Verify V51 56-table realistic reference data
+        run: python3 tools/verify_seed_demo_56.py
+
+      - name: Verify V52 PWA and Mobile Experience 3.0
+        run: python3 tools/verify_v52_pwa_mobile_3.py
+
+      - name: Verify V52 57-table realistic reference data
+        run: python3 tools/verify_seed_demo_57.py
+
+      - name: Verify realistic 57-table data policy
+        run: python3 tools/verify_realistic_data_57.py
+
+      - name: Verify V53 Operations Command Center 3.0
+        run: python3 tools/verify_v53_operations_command_center.py
+
+      - name: Verify V54 Multi-Cinema Performance Benchmarking 3.0
+        run: python3 tools/verify_v54_performance_benchmarking.py
+
+      - name: Verify V55 Customer Retention & Cohort Intelligence 3.0
+        run: python3 tools/verify_v55_customer_retention.py
+
+      - name: Verify V56 Customer Value & RFM Intelligence 3.0
+        run: python3 tools/verify_v56_customer_value_rfm.py
+
+      - name: Verify V57 Booking & Seat Intelligence 3.0
+        run: python3 tools/verify_v57_booking_seat_intelligence.py
+
+      - name: Verify V58 Operations Control Center
+        run: python3 tools/verify_v58_operations_control_center.py
+
+      - name: Verify V59 Realtime Operations 4.0
+        run: python3 tools/verify_v59_realtime_operations_4.py
+
+      - name: Verify V60 Payment Production 4.0
+        run: python3 tools/verify_v60_payment_production_4.py
+
+      - name: Verify V61 Fraud & Risk Intelligence
+        run: python3 tools/verify_v61_fraud_risk_intelligence.py
+
+      - name: Verify V62 Dynamic Pricing 4.0
+        run: python3 tools/verify_v62_dynamic_pricing_4.py
+
+      - name: Verify V63 Recommendation 4.0
+        run: python3 tools/verify_v63_recommendation_4.py
+
+      - name: Verify V64 CRM & Marketing Automation 4.0
+        run: python3 tools/verify_v64_crm_marketing_automation.py
+      - name: Verify V65 Observability & Reliability 4.0
+        run: python3 tools/verify_v65_observability_reliability.py
+
+      - name: Verify V65 trusted local HTTPS hotfix
+        run: python3 tools/verify_v65_local_https.py
+
+      - name: Verify V66 Booking Consistency & Seat Locking 4.0
+        run: python3 tools/verify_v66_booking_consistency_seat_locking.py
+
+      - name: Verify V67 Payment Resilience & Reconciliation 5.0
+        run: python3 tools/verify_v67_payment_resilience_reconciliation.py
+
+      - name: Verify V68 Security & Identity 5.0
+        run: python3 tools/verify_v68_security_identity_5.py
+
+      - name: Verify V69 Backup & Disaster Recovery 5.0
+        run: python3 tools/verify_v69_backup_disaster_recovery_5.py
+
+      - name: Verify V70 Data Governance & Privacy 5.0
+        run: python3 tools/verify_v70_data_governance_privacy_5.py
+
+      - name: Verify V71 Secrets & Key Governance 5.0
+        run: python3 tools/verify_v71_secrets_key_governance_5.py
+      - name: Verify V72 Software Supply Chain Integrity 5.0
+        run: python3 tools/verify_v72_software_supply_chain_5.py
+
+      - name: Verify V73 GitHub Actions Runtime Modernization 5.0
+        run: python3 tools/verify_v73_github_actions_node24.py
+
+      - name: Verify V74 Reliability & Resilience 5.0
+        run: python3 tools/verify_v74_reliability_resilience_5.py
+
+      - name: Verify V75 Analytics & BI 5.0
+        run: python3 tools/verify_v75_analytics_bi_5.py
+
+      - name: Verify V75.0.1 Cost Coverage Drill-down
+        run: python3 tools/verify_v75_cost_coverage_drilldown.py
+
+      - name: Verify V76 Recommendation 5.0
+        run: python3 tools/verify_v76_recommendation_5.py
+
+      - name: Verify V77 CRM Automation 5.0
+        run: python3 tools/verify_v77_crm_automation_5.py
+
+      - name: Verify V77 Brave browser identity reliability
+        run: python3 tools/verify_v77_brave_browser_identity_fix.py
+
+      - name: Verify V77.0.2 Brave alert reconciliation reliability
+        run: python3 tools/verify_v77_0_2_brave_alert_reconciliation.py
+
+      - name: Verify V77.0.3 historical Brave evidence reconciliation
+        run: python3 tools/verify_v77_0_3_historical_brave_evidence_reconciliation.py
+
+      - name: Verify V77.0.4 zero-warning generated artifact hygiene
+        run: python3 tools/verify_v77_0_4_zero_warning_artifact_hygiene.py
+
+      - name: Verify V77.0.5 warning-free Java 25 and E2E runtime hygiene
+        run: python3 tools/verify_v77_0_5_warning_free_runtime_e2e.py
+
+      - name: Verify V77.0.6 dependency security and resilient Playwright bootstrap
+        run: python3 tools/verify_v77_0_6_dependency_security_playwright_bootstrap.py
+
+      - name: Verify V77.0.7 security E2E strict locator reliability
+        run: python3 tools/verify_v77_0_7_security_e2e_strict_locator_reliability.py
+
+      - name: Verify V77.0.8 CI deprecation and Chromium brand identity hygiene
+        run: python3 tools/verify_v77_0_8_ci_deprecation_chromium_brand_identity.py
+
+      - name: Verify V77.0.9 Vietnamese UI and maintenance completion reliability
+        run: python3 tools/verify_v77_0_9_vietnamese_ui_maintenance_completion.py
+
+      - name: Verify V77.0.10 Vietnamese localizer and immutable ledger safety
+        run: python3 tools/verify_v77_0_10_vietnamese_localizer_immutable_ledger.py
+
+      - name: Verify V77.0.11 Docker Windows node_modules build-context hygiene
+        run: python3 tools/verify_v77_0_11_docker_windows_node_modules_hygiene.py
+
+      - name: Verify V77.0.12 TypeScript localization contract hygiene
+        run: python3 tools/verify_v77_0_12_typescript_localization_contract_hygiene.py
+
+      - name: Verify V77.0.13 zero-warning Vietnamese UI lint hygiene
+        run: python3 tools/verify_v77_0_13_zero_warning_vietnamese_ui_lint.py
+
+      - name: Verify V77.0.14 navigation language dropdown localization
+        run: python3 tools/verify_v77_0_14_navigation_language_dropdown_localization.py
+
+      - name: Verify V77.0.15 V64/V59 runtime and E2E stabilization
+        run: python3 tools/verify_v77_0_15_v64_v59_runtime_e2e.py
+
+      - name: Verify V77.0.16 V59 language surface hotfix
+        run: python3 tools/verify_v77_0_16_v59_language_surface_hotfix.py
+
+      - name: Verify V77.0.17 full-navigation language store fix
+        run: python3 tools/verify_v77_0_17_full_navigation_language_store_fix.py
+
+      - name: Verify V77.0.18 presentation-language type contract fix
+        run: python3 tools/verify_v77_0_18_presentation_language_type_contract_fix.py
+
+      - name: Verify V77.0.19 zero-warning marketing effect dependencies
+        run: python3 tools/verify_v77_0_19_zero_warning_marketing_effect_dependencies.py
+
+      - name: Verify V77.0.20 full E2E runtime stabilization
+        run: python3 tools/verify_v77_0_20_full_e2e_runtime_stabilization.py
+
+      - name: Verify V77.0.21 hydration language and V64 re-entry
+        run: python3 tools/verify_v77_0_21_hydration_language_v64_reentry.py
+
+      - name: Verify V77.0.22 pre-hydration language readiness
+        run: python3 tools/verify_v77_0_22_pre_hydration_language_readiness.py
+
+      - name: Verify V77.0.23 single-provider hydration state
+        run: python3 tools/verify_v77_0_23_single_provider_hydration_state.py
+
+      - name: Verify V77.0.24 hydration bundle and V64 startup reliability
+        run: python3 tools/verify_v77_0_24_hydration_bundle_v64_startup_reliability.py
+
+      - name: Verify V77.0.25 zero-warning LanguageProvider cleanup
+        run: python3 tools/verify_v77_0_25_zero_warning_language_provider_cleanup.py
+
+      - name: Verify V77.0.26 V64 publish feedback persistence
+        run: python3 tools/verify_v77_0_26_v64_publish_feedback_persistence.py
+
+      - name: Verify V77.0.27 layout-effect language reconciliation
+        run: python3 tools/verify_v77_0_27_layout_effect_language_reconciliation.py
+
+      - name: Verify V77.0.28 compose readiness and hydration gate
+        run: python3 tools/verify_v77_0_28_compose_readiness_hydration_gate.py
+
+      - name: Verify V77.0.29 frontend healthcheck contract
+        run: python3 tools/verify_v77_0_29_frontend_healthcheck_contract.py
+
+      - name: Verify V77.0.30 full-suite runtime contract alignment
+        run: python3 tools/verify_v77_0_30_full_suite_runtime_contract_alignment.py
+
+      - name: Verify V77.0.31 remaining full-suite contract alignment
+        run: python3 tools/verify_v77_0_31_remaining_full_suite_contract_alignment.py
+
+      - name: Verify V77.0.32 final-four runtime contract alignment
+        run: python3 tools/verify_v77_0_32_final_four_runtime_contract_alignment.py
+
+      - name: Verify V77.0.33 final-two runtime contract alignment
+        run: python3 tools/verify_v77_0_33_final_two_runtime_contract_alignment.py
+
+      - name: Verify V77.0.34 ticket control runtime contract alignment
+        run: python3 tools/verify_v77_0_34_ticket_control_runtime_contract_alignment.py
+
+      - name: Verify V77.0.35 Admin Payments runtime contract alignment
+        run: python3 tools/verify_v77_0_35_admin_payments_runtime_contract_alignment.py
+
+      - name: Verify V77.0.36 final-three full-suite runtime recovery
+        run: python3 tools/verify_v77_0_36_final_three_full_suite_runtime_recovery.py
+
+      - name: Verify V77.0.37 full-suite policy and alert runtime recovery
+        run: python3 tools/verify_v77_0_37_full_suite_policy_alert_runtime_recovery.py
+
+      - name: Verify V77.0.38 release-gate readiness recovery
+        run: python3 tools/verify_v77_0_38_release_gate_readiness_recovery.py
+
+      - name: Verify V77.0.39 zero-warning full-UI language contract
+        run: python3 tools/verify_v77_0_39_zero_warning_full_ui_language_contract.py
+
+      - name: Verify V77.0.40 runtime language boundary fix
+        run: python3 tools/verify_v77_0_40_runtime_language_boundary_fix.py
+
+      - name: Verify V77.0.41 movies presentation-language runtime fix
+        run: python3 tools/verify_v77_0_41_movies_language_surface_fix.py
+
+      - name: Verify V77.0.42 full-UI language completion
+        run: python3 tools/verify_v77_0_42_full_ui_language_completion.py
+
+      - name: Verify V77.0.43 literal-level language audit fix
+        run: python3 tools/verify_v77_0_43_language_literal_audit_fix.py
+
+      - name: Verify V77.0.44 CRM payload localization and V66 authority visibility
+        run: python3 tools/verify_v77_0_44_crm_payload_v66_authority_fix.py
+
+      - name: Verify V77.0.45 full-suite repeatability and accessibility contract
+        run: python3 tools/verify_v77_0_45_full_suite_repeatability_accessibility_fix.py
+
+      - name: Verify V77.0.46 PWA readiness and language sweep stabilization
+        run: python3 tools/verify_v77_0_46_pwa_readiness_language_sweep_stabilization.py
+
+      - name: Verify V77.0.47 historical release-gate forward compatibility
+        run: python3 tools/verify_v77_0_47_historical_release_gate_forward_compatibility.py
+
+      - name: Verify V77.0.48 maintenance success-feedback timer ownership
+        run: python3 tools/verify_v77_0_48_maintenance_success_feedback_timer_ownership.py
+
+      - name: Verify V77.0.49 release staging whitespace preflight
+        run: python3 tools/verify_v77_0_49_release_staging_whitespace_preflight.py
+
+      - name: Verify V77.0.50 V26 CI Service-Worker version parser compatibility
+        run: python3 tools/verify_v77_0_50_v26_ci_service_worker_version_parser.py
+      - name: Verify V77.0.51 V66 booking authority boot surface
+        run: python3 tools/verify_v77_0_51_v66_booking_authority_boot_surface.py
+      - name: Verify V77.0.52 full-suite transient read resilience
+        run: python3 tools/verify_v77_0_52_full_suite_transient_read_resilience.py
+      - name: Verify V77.0.53 V29.2 Playwright contract compatibility
+        run: python3 tools/verify_v77_0_53_v29_2_playwright_contract_compatibility.py
+      - name: Verify V77.0.54 V31 Ticket Wallet contract compatibility
+        run: python3 tools/verify_v77_0_54_v31_ticket_wallet_contract_compatibility.py
+      - name: Verify V77.0.55 V31.2 confirmed-status contract compatibility
+        run: python3 tools/verify_v77_0_55_v31_2_confirmed_status_contract_compatibility.py
+      - name: Verify V77.0.56 V48 inventory bootstrap read resilience
+        run: python3 tools/verify_v77_0_56_v48_inventory_bootstrap_read_resilience.py
+      - name: Verify V77.0.57 V49 Smart Planner language assertion
+        run: python3 tools/verify_v77_0_57_v49_smart_planner_language_assertion.py
+      - name: Verify V77.0.58 V41 notification read mutation synchronization
+        run: python3 tools/verify_v77_0_58_v41_notification_read_mutation_synchronization.py
+      - name: Verify V77.0.59 V41 notification identity stability
+        run: python3 tools/verify_v77_0_59_v41_notification_identity_stability.py
+      - name: Verify V77.0.60 V34 maintenance load ownership
+        run: python3 tools/verify_v77_0_60_v34_maintenance_load_ownership.py
+      - name: Verify V77.0.61 V34 maintenance repeatability cleanup
+        run: python3 tools/verify_v77_0_61_v34_maintenance_repeatability_cleanup.py
+      - name: Verify V78 UX / Accessibility / PWA 5.0
+        run: python3 tools/verify_v78_ux_accessibility_pwa_5.py
+      - name: Verify V78.0.1 runtime language business-data boundaries
+        run: python3 tools/verify_v78_0_1_runtime_language_business_data_boundaries.py
+      - name: Verify V78.0.2 recommendation presentation language ownership
+        run: python3 tools/verify_v78_0_2_recommendation_presentation_language_ownership.py
+      - name: Verify V78.0.3 staff schedule Admin runtime sweep stability
+        run: python3 tools/verify_v78_0_3_staff_schedule_admin_runtime_sweep_stability.py
+      - name: Verify V78.0.4 notification presentation language business-data boundaries
+        run: python3 tools/verify_v78_0_4_notification_presentation_language_business_boundaries.py
+      - name: Verify V78.0.5 admin audit presentation language ownership
+        run: python3 tools/verify_v78_0_5_admin_audit_presentation_language_ownership.py
+      - name: Verify V78.0.6 inventory presentation language business-data boundaries
+        run: python3 tools/verify_v78_0_6_inventory_presentation_language_business_boundaries.py
+      - name: Verify V78.0.7 V78 Admin entry and inventory product business-data boundaries
+        run: python3 tools/verify_v78_0_7_admin_v78_entry_inventory_product_boundaries.py
+      - name: Verify V78.0.8 Favorites movie business-data boundaries
+        run: python3 tools/verify_v78_0_8_favorites_movie_business_data_boundaries.py
+      - name: Verify V78.0.9 Command Center cinema business-data boundaries
+        run: python3 tools/verify_v78_0_9_command_center_cinema_business_data_boundaries.py
+      - name: Verify V78.0.10 customer intelligence cinema business-data boundaries
+        run: python3 tools/verify_v78_0_10_customer_intelligence_cinema_business_data_boundaries.py
+      - name: Verify V78.0.11 finance event-key presentation ownership
+        run: python3 tools/verify_v78_0_11_finance_event_key_presentation_ownership.py
+      - name: Verify V78.0.12 maintenance asset business-data boundaries
+        run: python3 tools/verify_v78_0_12_maintenance_asset_business_data_boundaries.py
+      - name: Verify V78.0.13 comprehensive presentation-language ownership
+        run: python3 tools/verify_v78_0_13_comprehensive_language_ownership.py
+      - name: Verify V78.0.14 persistent PWA live-region stability
+        run: python3 tools/verify_v78_0_14_pwa_live_region_stability.py
+      - name: Verify V78.0.15 full-suite runtime business-data hardening
+        run: python3 tools/verify_v78_0_15_full_suite_runtime_business_data_hardening.py
+      - name: Verify V78.0.16 Pricing rule business-data boundary
+        run: python3 tools/verify_v78_0_16_pricing_rule_business_data_boundary.py
+      - name: Verify V78.0.17 Admin Booking cinema business-data boundary
+        run: python3 tools/verify_v78_0_17_admin_booking_cinema_business_data_boundary.py
+      - name: Verify V78.0.18 full-suite operational read stability
+        run: python3 tools/verify_v78_0_18_full_suite_operational_read_stability.py
+      - name: Verify V78.0.19 language / focus / currency closure
+        run: python3 tools/verify_v78_0_19_language_focus_currency_closure.py
+      - name: Verify V78.0.19-R2 table / presentation / release closure
+        run: python3 tools/verify_v78_0_19_r2_table_language_release_closure.py
+      - name: Verify V78.0.19-R3 table center / EN dynamic copy / inventory E2E closure
+        run: python3 tools/verify_v78_0_19_r3_table_center_language_inventory_closure.py
+      - name: Verify V78.0.19-R4 language / table center / release whitespace closure
+        run: python3 tools/verify_v78_0_19_r4_language_table_release_closure.py
+      - name: Verify V78.0.19-R5 full EN presentation / inventory E2E closure
+        run: python3 tools/verify_v78_0_19_r5_full_en_presentation_inventory_closure.py
+      - name: Verify V78.0.19-R6 lint / observability full-suite closure
+        run: python3 tools/verify_v78_0_19_r6_lint_observability_full_suite_closure.py
+      - name: Verify V78.0.19-R7 dynamic EN presentation closure
+        run: python3 tools/verify_v78_0_19_r7_dynamic_en_presentation_closure.py
+      - name: Verify V78.0.20 V70-V77 EN / release tag closure
+        run: python3 tools/verify_v78_0_20_v70_v77_en_release_tag_closure.py
+      - name: Verify V78.0.20-R1 runtime EN presentation closure
+        run: python3 tools/verify_v78_0_20_r1_runtime_en_closure.py
+      - name: Verify V78.0.20-R2 staff/audit EN runtime closure
+        run: python3 tools/verify_v78_0_20_r2_staff_audit_en_closure.py
+      - name: Verify V78.0.20-R3 audit IP / historical release gate closure
+        run: python3 tools/verify_v78_0_20_r3_audit_ip_release_gate_closure.py
+      - name: Verify V78.0.20-R4 inventory full-suite closure
+        run: python3 tools/verify_v78_0_20_r4_inventory_full_suite_closure.py
+      - name: Verify V78.0.20-R5 historical V78.0.5 release-preflight compatibility
+        run: python3 tools/verify_v78_0_20_r5_v7805_release_preflight_forward_compatibility.py
+      - name: Verify stable release workflow recovery
+        run: python3 tools/verify_v78_0_18_post_tag_release_workflow_recovery.py
+
+      - name: Generate V72 dependency inventory
+        run: python3 tools/generate_supply_chain_inventory_v72.py --output-dir build/supply-chain-v72
+
+      - name: Upload V72 dependency inventory
+        uses: actions/upload-artifact@v7
+        with:
+          name: cinebooking-v72-dependency-inventory
+          path: build/supply-chain-v72/
+          if-no-files-found: error
+
+  compose-config:
+    name: Docker Compose validation
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Validate Compose configuration
+        run: docker compose config --quiet
+
+  docker-build:
+    name: Docker image build validation
+    runs-on: ubuntu-latest
+    needs: [backend-integration, frontend, source-regression, compose-config]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build backend image
+        uses: docker/build-push-action@v7
+        with:
+          context: ./backend
+          push: false
+          tags: cinebooking/backend:ci
+          cache-from: type=gha,scope=backend
+          cache-to: type=gha,mode=max,scope=backend
+
+      - name: Build frontend image
+        uses: docker/build-push-action@v7
+        with:
+          context: ./frontend
+          push: false
+          tags: cinebooking/frontend:ci
+          build-args: |
+            NEXT_PUBLIC_API_URL=/api
+          cache-from: type=gha,scope=frontend
+          cache-to: type=gha,mode=max,scope=frontend

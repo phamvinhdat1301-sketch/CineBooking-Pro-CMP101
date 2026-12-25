@@ -1,0 +1,17 @@
+# Only the two application images change. Keep the original database and service contracts.
+x-api: &api
+  build:
+    context: .
+    dockerfile: extensions/cinebot/Dockerfile
+    target: api
+  environment:
+    CHATBOT_OPENAI_API_KEY: ${CHATBOT_OPENAI_API_KEY:-}
+    CHATBOT_OPENAI_MODEL: ${CHATBOT_OPENAI_MODEL:-gpt-4.1-mini}
+services:
+  backend-1: *api
+  backend-2: *api
+  frontend:
+    build:
+      context: .
+      dockerfile: extensions/cinebot/Dockerfile
+      target: web

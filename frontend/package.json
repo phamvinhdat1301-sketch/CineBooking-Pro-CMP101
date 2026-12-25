@@ -15,7 +15,7 @@
     "e2e:install:chromium": "node scripts/install-playwright-chromium.mjs"
   },
   "dependencies": {
-    "@stomp/stompjs": "^7.2.1",
+    "@stomp/stompjs": "^7.5.0",
     "next": "16.3.4",
     "react": "19.2.0",
     "react-dom": "19.2.0",
